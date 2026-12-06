@@ -1,6 +1,36 @@
 {
   "releases": [
     {
+      "version": "1.1.0",
+      "build": 2,
+      "releaseDate": "2026-12-06",
+      "title": "本地 Agent 翻译与可选思考程度",
+      "summary": "新增 Magpie 本地网关直连与 Codex CLI 翻译，复用本机模型和凭证；模型、思考程度由用户选择，并完善原生应用内更新流程。",
+      "highlights": [
+        "无需在 iTrans 另填 API Key，可复用本机 Magpie 网关或 Codex CLI 的模型访问配置。",
+        "模型下拉实时读取可用目录，思考程度随模型能力显示；支持的模型可明确选择不思考（None）。",
+        "Magpie HTTP 直连省去 CLI 启动、工具加载和编码 Agent 上下文；本机连接单独绕过代理。",
+        "原生更新面板提供下载进度、取消、失败重试与一键安装重启。"
+      ],
+      "changes": {
+        "new": [
+          "新增本地 Agent 翻译引擎，支持 Magpie HTTP 网关直连和 Codex CLI 两种调用方式。",
+          "新增实时模型与思考程度下拉，显示不思考（None）的支持状态并自动保存选择。",
+          "新增原生应用内 DMG 下载、校验、安装重启及更新通知入口。"
+        ],
+        "improvements": [
+          "本地翻译继续复用个人要求、术语记忆、行业知识库和历史上下文。",
+          "直连复用本机连接，采用统一超时、响应大小限制与底层请求取消；失败不自动通过另一通道重发。",
+          "主界面、状态栏、命令行和入站 Agent Gateway 支持选择本地 Agent 引擎。"
+        ],
+        "fixes": [
+          "保留 None、Max、Ultra 等动态思考档位；模型切换不兼容时明确提示，不将 Low 当作不思考。",
+          "自更新严格校验安装包，并在替换失败时保留或恢复旧应用。"
+        ]
+      },
+      "downloadUrl": "https://github.com/cduyzh/iTrans/releases/download/v1.1.0/iTrans-1.1.0.dmg"
+    },
+    {
       "version": "1.0.0",
       "build": 1,
       "releaseDate": "2026-11-06",

@@ -556,7 +556,7 @@ public final class AgentGatewayServer: ObservableObject {
                     if let engineStr {
                         guard let parsed = TranslationEngineType(rawValue: engineStr) else {
                             self.sendResponse(connection: connection, statusCode: 400,
-                                              body: "{\"error\":\"Unsupported engine. Use google or deepseek.\"}")
+                                              body: "{\"error\":\"Unsupported engine. Use google, deepseek, or localAgent.\"}")
                             return
                         }
                         engineType = parsed
@@ -564,7 +564,8 @@ public final class AgentGatewayServer: ObservableObject {
                         engineType = settings.selectedEngine
                     }
                     let contextSnapshot = await MainActor.run { () -> AgentTranslationContextSnapshot in
-                        guard engineType == .deepseek, settings.agentContextEnabled, let sessionID else {
+                        guard engineType == .deepseek || engineType == .localAgent,
+                              settings.agentContextEnabled, let sessionID else {
                             return AgentTranslationContextSnapshot()
                         }
                         return AgentTranslationContextStore.shared.snapshot(
@@ -584,7 +585,8 @@ public final class AgentGatewayServer: ObservableObject {
                     )
 
                     let savedToContext = await MainActor.run { () -> Bool in
-                        guard engineType == .deepseek, settings.agentContextEnabled, let sessionID else { return false }
+                        guard (engineType == .deepseek || engineType == .localAgent),
+                              settings.agentContextEnabled, let sessionID else { return false }
                         return AgentTranslationContextStore.shared.append(
                             sessionID: sessionID,
                             sourceText: result.sourceText,
@@ -597,7 +599,7 @@ public final class AgentGatewayServer: ObservableObject {
                     }
                     
                     let kbInfo: [String: Any] = await MainActor.run {
-                        if engineType == .deepseek && settings.knowledgeBaseEnabled {
+                        if (engineType == .deepseek || engineType == .localAgent) && settings.knowledgeBaseEnabled {
                             let match = DomainKnowledgeBaseManager.shared.queryContext(
                                 text: text,
                                 sourceLang: sourceLang,
@@ -613,9 +615,9 @@ public final class AgentGatewayServer: ObservableObject {
                             ]
                         } else {
                             return [
-                                "enabled": engineType == .deepseek ? settings.knowledgeBaseEnabled : false,
+                                "enabled": (engineType == .deepseek || engineType == .localAgent) ? settings.knowledgeBaseEnabled : false,
                                 "matched_terms": 0,
-                                "supported": engineType == .deepseek
+                                "supported": engineType == .deepseek || engineType == .localAgent
                             ]
                         }
                     }

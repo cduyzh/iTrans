@@ -1,7 +1,7 @@
 import Foundation
 
 /// 语义化版本号结构体，支持灵活的版本解析、大小比对与格式化输出
-public struct AppVersion: Comparable, Equatable, Hashable, CustomStringConvertible, Codable {
+public struct AppVersion: Comparable, Equatable, Hashable, CustomStringConvertible, Codable, Sendable {
     public let major: Int
     public let minor: Int
     public let patch: Int

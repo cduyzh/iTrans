@@ -12,6 +12,16 @@ public struct SettingsView: View {
 
     @State private var selectedTab = 0
     @State private var isTestingKey = false
+    @State private var isTestingLocalCLI = false
+    @State private var localCLITestMessage: String?
+    @State private var localCLITestSucceeded = false
+    @State private var localCodexModels: [LocalCodexCLIModelChoice] = []
+    @State private var localCodexModelsStatus: String?
+    @State private var localCodexModelsStatusSucceeded = false
+    @State private var isLoadingLocalCodexModels = false
+    @State private var localCodexModelLoadID = UUID()
+    @State private var hasAttemptedLocalCodexModelLoad = false
+    @State private var localCodexReasoningResetNotice: String?
     @State private var keyValidationResult: APIKeyValidationResult?
     @State private var isKeyVisible = false
     @State private var apiKeyDraft = AppSettings.shared.deepSeekApiKey
@@ -158,6 +168,9 @@ public struct SettingsView: View {
         .onAppear {
             cacheManager.refreshUsage()
             hotkeyManager.checkPermission(prompt: false)
+            guard !hasAttemptedLocalCodexModelLoad else { return }
+            hasAttemptedLocalCodexModelLoad = true
+            Task { await refreshLocalCodexModels() }
         }
         .onDisappear {
             saveAPIKeyDraft()
@@ -174,6 +187,29 @@ public struct SettingsView: View {
             isKeyVisible = false
             focusedField = nil
             cleanupToast = nil
+        }
+        .onChange(of: settings.localAgentCLIPath) { _, _ in
+            guard settings.localAgentTransport == .cli else { return }
+            localCodexModelLoadID = UUID()
+            isLoadingLocalCodexModels = false
+            localCodexModels = []
+            localCodexModelsStatus = "CLI 路径已更改，请重新扫描模型列表。"
+            localCodexModelsStatusSucceeded = false
+        }
+        .onChange(of: settings.localAgentTransport) { _, _ in
+            localCodexModelLoadID = UUID()
+            isLoadingLocalCodexModels = false
+            localCodexModels = []
+            localCodexModelsStatus = nil
+            localCLITestMessage = nil
+            localCodexReasoningResetNotice = nil
+            Task { await refreshLocalCodexModels() }
+        }
+        .onChange(of: settings.localAgentModel) { _, _ in
+            normalizeLocalCodexReasoningEffort()
+        }
+        .onChange(of: settings.localAgentReasoningEffort) { _, value in
+            if value != "default" { localCodexReasoningResetNotice = nil }
         }
         .onChange(of: settings.deepSeekApiKey) { key in
             apiKeyDraft = key
@@ -317,6 +353,143 @@ public struct SettingsView: View {
                         .frame(width: 300)
                     }
                     caption("跟随系统会随 macOS 外观变化；明亮模式使用 Quiet Native，深色模式使用 Ink Signal。")
+                }
+
+                settingsSection("本地 Agent 网关") {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "terminal.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(TransBarInspectorDesign.accent(for: colorScheme))
+                            .frame(width: 24, height: 24)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("使用本机 Magpie 网关 / Codex CLI 翻译")
+                                .fontWeight(.semibold)
+                            caption("不需要在 iTrans 中填写 API Key。复用 Magpie 已配置的模型、路由和凭证，也可保留 Codex CLI 调用。")
+                        }
+                        Spacer(minLength: 8)
+                        TransBarOptionMenu(
+                            title: "默认翻译引擎",
+                            selection: $settings.selectedEngine,
+                            options: TranslationEngineType.allCases.map { ($0, $0.displayName) }
+                        )
+                        .frame(width: 170)
+                    }
+                    Divider()
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("调用方式").fontWeight(.medium)
+                        TransBarOptionMenu(
+                            title: "调用方式",
+                            selection: $settings.localAgentTransport,
+                            options: LocalAgentTransport.allCases.map { ($0, $0.displayName) }
+                        )
+                        .frame(width: 300)
+                        caption("Magpie 直连通过本机 HTTP 网关发送翻译请求，省去 CLI 启动、MCP 加载和编码 Agent 提示词；仅本机连接绕过代理，不修改系统或 Magpie 的代理配置。")
+                    }
+                    if settings.localAgentTransport == .cli {
+                        Divider()
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack {
+                                Text("CLI 可执行文件").fontWeight(.medium)
+                                Spacer()
+                                Toggle("自动检测", isOn: $settings.localAgentAutoDetect)
+                                    .toggleStyle(.switch)
+                                    .controlSize(.small)
+                            }
+                            TextField("留空：自动查找 codex（PATH / ~/.local/bin / Homebrew）", text: $settings.localAgentCLIPath)
+                                .textFieldStyle(TransBarTextFieldStyle(isFocused: false))
+                                .font(.system(size: 12, design: .monospaced))
+                            caption("如果 Magpie 修改后的 CLI 不在 PATH 中，可填写绝对路径，例如 ~/.local/bin/codex。")
+                        }
+                    }
+                    Divider()
+                    HStack(spacing: 12) {
+                        if settings.localAgentTransport == .cli {
+                            VStack(alignment: .leading, spacing: 7) {
+                                Text("工作目录").fontWeight(.medium)
+                                TextField("留空：使用每次请求独立的临时目录", text: $settings.localAgentWorkingDirectory)
+                                    .textFieldStyle(TransBarTextFieldStyle(isFocused: false))
+                                    .font(.system(size: 12, design: .monospaced))
+                                caption("留空时每次请求使用独立临时目录；CLI 仍从当前用户的 HOME / CODEX_HOME 读取默认 Codex 与 Magpie 配置。")
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack {
+                                Text("模型选择").fontWeight(.medium)
+                                Spacer()
+                                Button {
+                                    Task { await refreshLocalCodexModels() }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        if isLoadingLocalCodexModels { ProgressView().controlSize(.small) }
+                                        else { Image(systemName: "arrow.clockwise") }
+                                        Text(isLoadingLocalCodexModels ? "扫描中" : "重新扫描")
+                                    }
+                                }
+                                .buttonStyle(TransBarInspectorButtonStyle(variant: .secondary, size: .small))
+                                .disabled(isLoadingLocalCodexModels)
+                                .help("读取当前 Codex CLI / Magpie 可用模型，不会发起模型生成请求")
+                            }
+                            TransBarOptionMenu(
+                                title: "模型",
+                                selection: $settings.localAgentModel,
+                                options: localCodexModelMenuOptions
+                            )
+                            TextField("自定义模型 ID（可选）", text: $settings.localAgentModel)
+                                .textFieldStyle(TransBarTextFieldStyle(isFocused: false))
+                                .font(.system(size: 12, design: .monospaced))
+                            if let localCodexModelsStatus {
+                                statusMessage(localCodexModelsStatus, success: localCodexModelsStatusSucceeded)
+                            }
+                            caption(settings.localAgentTransport == .magpie
+                                ? "列表实时读取 Magpie 当前启用的模型。直连需要选择一个模型；模型 ID 和路由组名称会原样发送。"
+                                : "列表来自本机 Codex app-server 的实时模型目录。选择“CLI 默认配置”时沿用当前默认模型；也可输入自定义模型 ID。")
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Divider()
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text("思考程度").fontWeight(.medium)
+                            TransBarOptionMenu(
+                                title: "思考程度",
+                                selection: $settings.localAgentReasoningEffort,
+                                options: localCodexReasoningMenu.options,
+                                disabledValues: localCodexReasoningMenu.disabledValues
+                            )
+                            caption(localCodexReasoningMenu.explanation)
+                            if let localCodexReasoningResetNotice {
+                                statusMessage(localCodexReasoningResetNotice, success: false)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text("请求超时").fontWeight(.medium)
+                            TransBarOptionMenu(
+                                title: "请求超时",
+                                selection: $settings.localAgentTimeoutSeconds,
+                                options: [30, 60, 120, 300].map { ($0, "\($0) 秒") }
+                            )
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    HStack(alignment: .center, spacing: 10) {
+                        Button(action: testLocalCLI) {
+                            HStack(spacing: 6) {
+                                if isTestingLocalCLI { ProgressView().controlSize(.small) }
+                                else { Image(systemName: "terminal") }
+                                Text(isTestingLocalCLI ? "正在调用模型" : (settings.localAgentTransport == .magpie ? "测试直连（真实模型调用）" : "测试 CLI（真实模型调用）"))
+                            }
+                        }
+                        .buttonStyle(TransBarInspectorButtonStyle(variant: .secondary, size: .small))
+                        .disabled(isTestingLocalCLI)
+                        .help("会通过当前调用方式翻译固定短句，可能产生一次模型调用费用")
+                        caption("点击后会把固定短句 Hello world. 发送给当前模型并执行真实翻译，可能产生一次模型调用费用；用于检查连接和配置，不会在启动时自动调用。")
+                    }
+                    if let localCLITestMessage {
+                        statusMessage(localCLITestMessage, success: localCLITestSucceeded)
+                    }
+                    caption("配置保存在本机 UserDefaults；翻译请求交给当前选择的本地通道，应用不会代存 Magpie 的 API Key。")
                 }
 
                 settingsSection("服务连接") {
@@ -1236,6 +1409,90 @@ public struct SettingsView: View {
                 }
                 isTestingKey = false
             }
+        }
+    }
+
+    private func testLocalCLI() {
+        guard !isTestingLocalCLI else { return }
+        let transport = settings.localAgentTransport
+        let model = settings.localAgentModel
+        let effort = settings.localAgentReasoningEffort
+        isTestingLocalCLI = true
+        localCLITestMessage = nil
+        Task { @MainActor in
+            defer { isTestingLocalCLI = false }
+            do {
+                let result = try await LocalCodexCLITranslatorEngine.shared.testCLI()
+                guard settings.localAgentTransport == transport,
+                      settings.localAgentModel == model,
+                      settings.localAgentReasoningEffort == effort else { return }
+                localCLITestSucceeded = true
+                localCLITestMessage = "真实调用成功 · \(result.engineUsed) · \(result.latencyMs) ms · 译文：\(result.targetText)"
+            } catch {
+                guard settings.localAgentTransport == transport,
+                      settings.localAgentModel == model,
+                      settings.localAgentReasoningEffort == effort else { return }
+                localCLITestSucceeded = false
+                localCLITestMessage = "真实调用失败 · \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private var localCodexModelMenuOptions: [(String, String)] {
+        var options: [(String, String)] = [("", settings.localAgentTransport == .magpie ? "请选择模型" : "CLI 默认配置")]
+        options += localCodexModels.map {
+            ($0.modelID, $0.supportsNoReasoning ? "支持不思考 · \($0.menuTitle)" : $0.menuTitle)
+        }
+        let currentModel = settings.localAgentModel
+        if !currentModel.isEmpty && !options.contains(where: { $0.0 == currentModel }) {
+            options.insert((currentModel, "当前自定义 · \(currentModel)"), at: 1)
+        }
+        return options
+    }
+
+    private var localCodexReasoningMenu: LocalAgentReasoningOptions {
+        LocalAgentReasoningOptions(
+            model: localCodexModels.first { $0.modelID == settings.localAgentModel },
+            transport: settings.localAgentTransport,
+            currentEffort: settings.localAgentReasoningEffort
+        )
+    }
+
+    private func normalizeLocalCodexReasoningEffort() {
+        guard localCodexReasoningMenu.model != nil else { return }
+        localCodexReasoningResetNotice = localCodexReasoningMenu.resetNotice
+        guard localCodexReasoningResetNotice != nil else { return }
+        settings.localAgentReasoningEffort = "default"
+    }
+
+    @MainActor
+    private func refreshLocalCodexModels() async {
+        guard !isLoadingLocalCodexModels else { return }
+        let loadID = UUID()
+        localCodexModelLoadID = loadID
+        let transport = settings.localAgentTransport
+        let cliPath = settings.localAgentCLIPath
+        isLoadingLocalCodexModels = true
+        localCodexModelsStatus = nil
+        defer {
+            if localCodexModelLoadID == loadID { isLoadingLocalCodexModels = false }
+        }
+        do {
+            let models = try await LocalCodexCLITranslatorEngine.shared.fetchAvailableModels()
+            guard localCodexModelLoadID == loadID,
+                  settings.localAgentTransport == transport,
+                  transport == .magpie || settings.localAgentCLIPath == cliPath else { return }
+            localCodexModels = models
+            let source = transport == .magpie ? "Magpie 网关" : "本机 CLI"
+            localCodexModelsStatus = "已从\(source)读取 \(models.count) 个可用模型。"
+            localCodexModelsStatusSucceeded = true
+            normalizeLocalCodexReasoningEffort()
+        } catch {
+            guard localCodexModelLoadID == loadID,
+                  settings.localAgentTransport == transport,
+                  transport == .magpie || settings.localAgentCLIPath == cliPath else { return }
+            localCodexModelsStatus = "模型列表读取失败 · \(error.localizedDescription)"
+            localCodexModelsStatusSucceeded = false
         }
     }
 

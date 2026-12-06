@@ -66,7 +66,7 @@ final class AppUpdateTests: XCTestCase {
         // 验证最新发布
         let latest = manager.latestRelease
         XCTAssertNotNil(latest)
-        XCTAssertEqual(latest?.version, "1.0.0")
+        XCTAssertEqual(latest?.version, "1.1.0")
         XCTAssertFalse(latest?.highlights.isEmpty ?? true)
         XCTAssertFalse(latest?.features.isEmpty ?? true)
 
@@ -235,18 +235,20 @@ final class AppUpdateTests: XCTestCase {
         let rhVer = firstRelease?["version"] as? String
         let rhBuild = firstRelease?["build"] as? Int
 
-        XCTAssertEqual(rhVer, "1.0.0")
-        XCTAssertEqual(rhBuild, 1)
+        XCTAssertEqual(rhVer, "1.1.0")
+        XCTAssertEqual(rhBuild, 2)
 
-        // 校验 Info.plist
-        let infoUrl = URL(fileURLWithPath: "Info.plist")
-        let infoData = try Data(contentsOf: infoUrl)
-        let info = try PropertyListSerialization.propertyList(from: infoData, options: [], format: nil) as? [String: Any]
-        let plistVer = info?["CFBundleShortVersionString"] as? String
-        let plistBuild = (info?["CFBundleVersion"] as? String).flatMap { Int($0) }
-
-        XCTAssertEqual(plistVer, rhVer, "ReleaseHistory.json 版本必须与 Info.plist 保持一致")
-        XCTAssertEqual(plistBuild, rhBuild, "ReleaseHistory.json 构建号必须与 Info.plist 保持一致")
+        XCTAssertTrue(releases?.contains { $0["version"] as? String == "1.0.0" } == true, "首发历史必须保留")
+        // The root plist, packaged plist, history and manifest share one release version.
+        for path in ["Info.plist", "Resources/Info.plist"] {
+            let infoData = try Data(contentsOf: URL(fileURLWithPath: path))
+            let info = try PropertyListSerialization.propertyList(from: infoData, options: [], format: nil) as? [String: Any]
+            XCTAssertEqual(info?["CFBundleShortVersionString"] as? String, rhVer, path)
+            XCTAssertEqual((info?["CFBundleVersion"] as? String).flatMap(Int.init), rhBuild, path)
+        }
+        let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: "Resources/version_manifest.json"))) as? [String: Any]
+        XCTAssertEqual(manifest?["version"] as? String, rhVer)
+        XCTAssertEqual(manifest?["build"] as? Int, rhBuild)
     }
 
     // MARK: - 自动周期检查调度器生命周期测试
@@ -284,5 +286,199 @@ final class AppUpdateTests: XCTestCase {
         XCTAssertFalse(clArray?.isEmpty ?? true)
 
         server.stop()
+    }
+
+    // MARK: - 自更新状态机与守护脚本测试
+    func testUpdateInstallStateTransitions() {
+        var state: UpdateInstallState = .idle
+        XCTAssertFalse(state.isBusy)
+        XCTAssertFalse(state.isDownloading)
+
+        state = .downloading(progress: 0.45, bytesWritten: 4500, totalBytes: 10000)
+        XCTAssertTrue(state.isBusy)
+        XCTAssertTrue(state.isDownloading)
+
+        state = .extracting
+        XCTAssertTrue(state.isBusy)
+        XCTAssertFalse(state.isDownloading)
+
+        state = .installing
+        XCTAssertTrue(state.isBusy)
+        XCTAssertFalse(state.isDownloading)
+
+        state = .readyToRestart
+        XCTAssertTrue(state.isBusy)
+        XCTAssertFalse(state.isDownloading)
+
+        state = .failed(error: "模拟网络中断")
+        XCTAssertFalse(state.isBusy)
+        XCTAssertFalse(state.isDownloading)
+    }
+
+    func testAtomicUpdaterScriptContent() {
+        let script = AppUpdateChecker.generateAtomicUpdaterScript()
+        XCTAssertTrue(script.contains("#!/bin/sh"))
+        XCTAssertTrue(script.contains("kill -0 \"$PID\""))
+        XCTAssertTrue(script.contains("[ \"$attempts\" -lt 75 ]"))
+        XCTAssertTrue(script.contains("\"$COPY\" -R \"$SRC\" \"$STAGE\" || exit 14"))
+        XCTAssertTrue(script.contains("\"$MOVE\" \"$DEST\" \"$BACKUP\""))
+        XCTAssertTrue(script.contains("\"$MOVE\" \"$BACKUP\" \"$DEST\""))
+        XCTAssertTrue(script.contains("\"$HDIUTIL\" detach \"$MOUNT\""))
+        XCTAssertTrue(script.contains("\"$OPEN\" \"$DEST\""))
+        XCTAssertTrue(script.contains("\"$WORK/updater.log\" \"$0\""))
+        XCTAssertFalse(script.contains("kill -9"))
+        XCTAssertFalse(script.contains("-noverify"))
+    }
+
+    private func makeFakeApp(at app: URL, marker: String, bundleID: String = "com.cduyzh.translator") throws {
+        let manager = FileManager.default
+        let binaryDirectory = app.appendingPathComponent("Contents/MacOS")
+        try manager.createDirectory(at: binaryDirectory, withIntermediateDirectories: true)
+        let info: [String: Any] = ["CFBundleIdentifier": bundleID, "CFBundleExecutable": "iTrans", "CFBundlePackageType": "APPL"]
+        let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        try data.write(to: app.appendingPathComponent("Contents/Info.plist"))
+        let binary = binaryDirectory.appendingPathComponent("iTrans")
+        try Data("#!/bin/sh\n# \(marker)\nexit 0\n".utf8).write(to: binary)
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        try Data(marker.utf8).write(to: app.appendingPathComponent("marker"))
+    }
+
+    func testUpdateBundleValidationRejectsMissingMalformedAndMismatchedMetadata() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appendingPathComponent("iTrans.app")
+        try makeFakeApp(at: app, marker: "new")
+        XCTAssertEqual(try AppUpdateChecker.validateUpdateBundle(at: app, verifySignature: false), "iTrans")
+        let info = app.appendingPathComponent("Contents/Info.plist")
+        try FileManager.default.removeItem(at: info)
+        XCTAssertThrowsError(try AppUpdateChecker.validateUpdateBundle(at: app, verifySignature: false))
+        try Data("broken plist".utf8).write(to: info)
+        XCTAssertThrowsError(try AppUpdateChecker.validateUpdateBundle(at: app, verifySignature: false))
+        try makeFakeApp(at: app, marker: "new", bundleID: "another.app")
+        XCTAssertThrowsError(try AppUpdateChecker.validateUpdateBundle(at: app, verifySignature: false))
+    }
+
+    func testUpdateBundleValidationRejectsMissingEmptySymlinkedAndDamagedExecutable() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appendingPathComponent("iTrans.app")
+        try makeFakeApp(at: app, marker: "new")
+        let binary = app.appendingPathComponent("Contents/MacOS/iTrans")
+        // An unsigned shell fixture must not pass the production integrity check.
+        XCTAssertThrowsError(try AppUpdateChecker.validateUpdateBundle(at: app))
+        try FileManager.default.removeItem(at: binary)
+        XCTAssertThrowsError(try AppUpdateChecker.validateUpdateBundle(at: app, verifySignature: false))
+        try Data().write(to: binary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        XCTAssertThrowsError(try AppUpdateChecker.validateUpdateBundle(at: app, verifySignature: false))
+        try FileManager.default.removeItem(at: binary)
+        try FileManager.default.createSymbolicLink(at: binary, withDestinationURL: URL(fileURLWithPath: "/usr/bin/true"))
+        XCTAssertThrowsError(try AppUpdateChecker.validateUpdateBundle(at: app, verifySignature: false))
+    }
+
+    /// Runs only inside a temporary tree. System launch, mount and signature tools are
+    /// replaced in the generated test script, so these tests never open or install apps.
+    private func runUpdaterScenario(copyFails: Bool = false, replacementFails: Bool = false, openFails: Bool = false) throws -> (status: Int32, marker: String, leftovers: [String]) {
+        let manager = FileManager.default
+        // Spaces, apostrophes and shell syntax must stay literal path characters.
+        let root = manager.temporaryDirectory.appendingPathComponent("itrans test's $() \(UUID().uuidString)")
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let work = root.appendingPathComponent("private work")
+        let mount = work.appendingPathComponent("mount")
+        try manager.createDirectory(at: mount, withIntermediateDirectories: true)
+        let source = mount.appendingPathComponent("iTrans.app")
+        let destination = root.appendingPathComponent("iTrans.app")
+        try makeFakeApp(at: source, marker: "new")
+        try makeFakeApp(at: destination, marker: "old")
+        let dmg = work.appendingPathComponent("update.dmg")
+        try Data("fixture".utf8).write(to: dmg)
+        var commands = AppUpdateChecker.AtomicUpdaterCommands()
+        commands.open = openFails ? "/usr/bin/false" : "/usr/bin/true"
+        // A test hdiutil removes the fake mount contents, as a real detach would.
+        let fakeDetach = root.appendingPathComponent("fake detach")
+        try Data("#!/bin/sh\n/bin/rm -rf \"$2\"/*\nexit 0\n".utf8).write(to: fakeDetach)
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeDetach.path)
+        commands.hdiutil = fakeDetach.path
+        commands.codesign = "/usr/bin/true"
+        if copyFails { commands.copy = "/usr/bin/false" }
+        if replacementFails {
+            let fakeMove = root.appendingPathComponent("fake move")
+            let text = """
+            #!/bin/sh
+            case "$1" in */staged.app) exit 1 ;; esac
+            exec /bin/mv "$@"
+            """
+            try Data(text.utf8).write(to: fakeMove)
+            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeMove.path)
+            commands.move = fakeMove.path
+        }
+        let script = work.appendingPathComponent("updater.sh")
+        try AppUpdateChecker.generateAtomicUpdaterScript(commands: commands).write(to: script, atomically: true, encoding: .utf8)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [script.path, "", source.path, destination.path, mount.path, dmg.path, work.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        let marker = try String(contentsOf: destination.appendingPathComponent("marker"), encoding: .utf8)
+        let leftovers = try manager.contentsOfDirectory(atPath: root.path).filter { $0.hasPrefix(".itrans-update.") }
+        XCTAssertFalse(manager.fileExists(atPath: work.path), "The owned temporary workspace should be cleaned after detach")
+        return (process.terminationStatus, marker, leftovers)
+    }
+
+    func testAtomicUpdaterSuccessReplacesAppAndCleansItsTransaction() throws {
+        let result = try runUpdaterScenario()
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(result.marker, "new")
+        XCTAssertTrue(result.leftovers.isEmpty)
+    }
+
+    func testAtomicUpdaterCopyFailurePreservesInstalledApp() throws {
+        let result = try runUpdaterScenario(copyFails: true)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertEqual(result.marker, "old")
+        XCTAssertTrue(result.leftovers.isEmpty)
+    }
+
+    func testAtomicUpdaterRenameFailureRollsBackInstalledApp() throws {
+        let result = try runUpdaterScenario(replacementFails: true)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertEqual(result.marker, "old")
+        XCTAssertTrue(result.leftovers.isEmpty)
+    }
+
+    func testAtomicUpdaterLaunchFailureRollsBackInstalledApp() throws {
+        let result = try runUpdaterScenario(openFails: true)
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertEqual(result.marker, "old")
+        XCTAssertTrue(result.leftovers.isEmpty)
+    }
+
+    @MainActor
+    func testDmgDownloadAvailability() {
+        let checker = AppUpdateChecker.shared
+        checker.downloadURL = nil
+        XCTAssertFalse(checker.isDmgDownloadAvailable)
+
+        checker.downloadURL = URL(string: "https://github.com/cduyzh/iTrans/releases/tag/v1.0.1")
+        XCTAssertFalse(checker.isDmgDownloadAvailable)
+
+        checker.downloadURL = URL(string: "https://github.com/cduyzh/iTrans/releases/download/v1.0.1/iTrans-1.0.1.dmg")
+        XCTAssertTrue(checker.isDmgDownloadAvailable)
+    }
+
+    func testSystemNotificationDeduplication() {
+        let settings = AppSettings.shared
+        let original = settings.lastNotifiedUpdateVersion
+
+        settings.lastNotifiedUpdateVersion = "1.0.0"
+        XCTAssertEqual(settings.lastNotifiedUpdateVersion, "1.0.0")
+
+        settings.lastNotifiedUpdateVersion = "1.0.1"
+        XCTAssertEqual(settings.lastNotifiedUpdateVersion, "1.0.1")
+
+        settings.lastNotifiedUpdateVersion = original
     }
 }

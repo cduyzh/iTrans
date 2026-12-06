@@ -1,5 +1,30 @@
 import Foundation
 import AppKit
+@preconcurrency import UserNotifications
+
+/// 应用自更新安装状态 (遵循 cduyzh Mac 原生体验规范：下载进度、校验解压、原子替换与自动重启)
+public enum UpdateInstallState: Equatable {
+    case idle
+    case downloading(progress: Double, bytesWritten: Int64, totalBytes: Int64)
+    case extracting
+    case installing
+    case readyToRestart
+    case failed(error: String)
+
+    public var isDownloading: Bool {
+        if case .downloading = self { return true }
+        return false
+    }
+
+    public var isBusy: Bool {
+        switch self {
+        case .idle, .failed:
+            return false
+        default:
+            return true
+        }
+    }
+}
 
 /// 检查更新状态结果 (遵循 cduyzh Mac 规范 v2026-10-28.1：明确区分新版可用、已是最新、无正式发布、网络限流与异常失败)
 public enum UpdateCheckResult: Equatable {
@@ -149,6 +174,20 @@ public final class AppUpdateChecker: ObservableObject {
     @Published public var latestReleaseNote: ReleaseNoteItem?
     @Published public var downloadURL: URL?
     @Published public var errorMessage: String?
+    @Published public var installState: UpdateInstallState = .idle
+    @Published public var downloadProgress: Double = 0.0
+
+    /// 是否具备可供应用内直接下载并安装的 DMG 资产
+    public var isDmgDownloadAvailable: Bool {
+        guard let downloadURL else { return false }
+        let ext = downloadURL.pathExtension.lowercased()
+        return ext == "dmg" || downloadURL.lastPathComponent.lowercased().hasSuffix(".dmg")
+    }
+
+    private var downloadDelegate: UpdateDownloadDelegate?
+    private var downloadSession: URLSession?
+    private var currentDownloadTask: URLSessionDownloadTask?
+    private var downloadGeneration = UUID()
 
     /// 核心更新检测地址配置
     public static let defaultGitHubReleasesAPI = "https://api.github.com/repos/cduyzh/iTrans/releases/latest"
@@ -466,11 +505,19 @@ public final class AppUpdateChecker: ObservableObject {
             self.errorMessage = nil
             AppSettings.shared.hasNewUpdateAvailable = true
             AppSettings.shared.latestAvailableVersion = latest.description
+
+            // 系统原生横幅推送去重检测 (每版本仅提示一次，不骚扰用户)
+            if AppSettings.shared.lastNotifiedUpdateVersion != latest.description {
+                AppSettings.shared.lastNotifiedUpdateVersion = latest.description
+                postSystemUpdateNotification(latest: latest, note: note)
+            }
         case .upToDate:
             self.hasUpdate = false
             self.latestVersion = nil
             self.latestReleaseNote = nil
             self.errorMessage = nil
+            self.installState = .idle
+            self.downloadProgress = 0.0
             AppSettings.shared.hasNewUpdateAvailable = false
             AppSettings.shared.latestAvailableVersion = nil
         case .noRelease:
@@ -478,6 +525,8 @@ public final class AppUpdateChecker: ObservableObject {
             self.latestVersion = nil
             self.latestReleaseNote = nil
             self.errorMessage = nil
+            self.installState = .idle
+            self.downloadProgress = 0.0
             AppSettings.shared.hasNewUpdateAvailable = false
             AppSettings.shared.latestAvailableVersion = nil
         case .rateLimited(let msg):
@@ -508,6 +557,354 @@ public final class AppUpdateChecker: ObservableObject {
     public func openDownloadPage() {
         let url = downloadURL ?? URL(string: Self.defaultProjectReleaseURL)!
         NSWorkspace.shared.open(url)
+    }
+
+    /// 一键全自动下载、校验、原子替换并重启应用
+    public func startAutoUpdateAndRestart() {
+        guard let url = downloadURL else {
+            openDownloadPage()
+            return
+        }
+
+        // 若不是直接指向 dmg 的直链，在浏览器中打开下载页兜底
+        guard isDmgDownloadAvailable else {
+            openDownloadPage()
+            return
+        }
+
+        startDownloadAndInstall(from: url)
+    }
+
+    /// 取消当前下载任务并重置状态
+    public func cancelDownload() {
+        downloadGeneration = UUID()
+        currentDownloadTask?.cancel()
+        currentDownloadTask = nil
+        downloadSession?.invalidateAndCancel()
+        downloadSession = nil
+        downloadDelegate = nil
+        installState = .idle
+        downloadProgress = 0.0
+    }
+
+    /// 启动异步下载流程
+    public func startDownloadAndInstall(from url: URL) {
+        cancelDownload()
+        let generation = downloadGeneration
+        installState = .downloading(progress: 0.0, bytesWritten: 0, totalBytes: 0)
+        downloadProgress = 0.0
+
+        let delegate = UpdateDownloadDelegate()
+        self.downloadDelegate = delegate
+
+        delegate.onProgress = { [weak self] progress, written, total in
+            Task { @MainActor [weak self] in
+                guard let self, self.downloadGeneration == generation else { return }
+                self.downloadProgress = progress
+                self.installState = .downloading(progress: progress, bytesWritten: written, totalBytes: total)
+            }
+        }
+
+        delegate.onCompletion = { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self, self.downloadGeneration == generation else {
+                    if case .success(let downloadedFile) = result {
+                        try? FileManager.default.removeItem(at: downloadedFile.directoryURL)
+                    }
+                    return
+                }
+                self.currentDownloadTask = nil
+                self.downloadSession?.finishTasksAndInvalidate()
+                self.downloadSession = nil
+                self.downloadDelegate = nil
+                switch result {
+                case .success(let downloadedFile):
+                    self.performPackageInstallation(packageURL: downloadedFile.fileURL, downloadedDirectory: downloadedFile.directoryURL)
+                case .failure(let error):
+                    let nsErr = error as NSError
+                    if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+                        self.installState = .idle
+                    } else {
+                        self.installState = .failed(error: error.localizedDescription)
+                    }
+                }
+            }
+        }
+
+        let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+        self.downloadSession = session
+        let task = session.downloadTask(with: url)
+        self.currentDownloadTask = task
+        task.resume()
+    }
+
+    /// 校验 DMG、挂载并派发原子更新守护脚本后安全重启。
+    public func performPackageInstallation(packageURL: URL) {
+        performPackageInstallation(packageURL: packageURL, downloadedDirectory: nil)
+    }
+
+    private func performPackageInstallation(packageURL: URL, downloadedDirectory: URL?) {
+        installState = .extracting
+        let currentBundlePath = Bundle.main.bundlePath
+        Task.detached {
+            var workspace: URL?
+            var mountAttempted = false
+            var handedOff = false
+            defer {
+                // Only the downloader's explicitly owned directory is removed here.
+                if let downloadedDirectory { try? FileManager.default.removeItem(at: downloadedDirectory) }
+                if !handedOff, let workspace {
+                    let mount = workspace.appendingPathComponent("mount")
+                    let detached = !mountAttempted || (try? Self.runUpdateCommand("/usr/bin/hdiutil", ["detach", mount.path, "-force"])) == 0
+                    // Never recursively remove a directory that may still be a mounted volume.
+                    if detached { try? FileManager.default.removeItem(at: workspace) }
+                }
+            }
+            do {
+                let directory = try Self.makePrivateUpdateDirectory(prefix: "itrans-update-")
+                workspace = directory
+                let localPackage = directory.appendingPathComponent("update.dmg")
+                try FileManager.default.copyItem(at: packageURL, to: localPackage)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: localPackage.path)
+                let mount = directory.appendingPathComponent("mount", isDirectory: true)
+                try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                mountAttempted = true
+                guard try Self.runUpdateCommand("/usr/bin/hdiutil", [
+                    "attach", localPackage.path, "-mountpoint", mount.path,
+                    "-nobrowse", "-readonly", "-noautoopen"
+                ]) == 0 else {
+                    throw Self.updateError(1, "DMG 安装包挂载失败")
+                }
+
+                let source = mount.appendingPathComponent("iTrans.app", isDirectory: true)
+                _ = try Self.validateUpdateBundle(at: source)
+                let target: String
+                if currentBundlePath.hasSuffix(".app"),
+                   FileManager.default.isWritableFile(atPath: (currentBundlePath as NSString).deletingLastPathComponent) {
+                    target = currentBundlePath
+                } else {
+                    target = "/Applications/iTrans.app"
+                }
+                guard FileManager.default.isWritableFile(atPath: (target as NSString).deletingLastPathComponent) else {
+                    throw Self.updateError(4, "应用安装目录不可写，请使用手动下载更新")
+                }
+
+                await MainActor.run { self.installState = .installing }
+                let script = directory.appendingPathComponent("updater.sh")
+                try Self.generateAtomicUpdaterScript().write(to: script, atomically: true, encoding: .utf8)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+                let log = directory.appendingPathComponent("updater.log")
+                guard FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+                    throw Self.updateError(5, "无法创建更新日志")
+                }
+                let logHandle = try FileHandle(forWritingTo: log)
+                defer { try? logHandle.close() }
+                // Process passes each path as data. No path is interpolated into shell code.
+                let updater = Process()
+                updater.executableURL = URL(fileURLWithPath: "/usr/bin/nohup")
+                updater.arguments = [
+                    "/bin/sh", script.path, String(ProcessInfo.processInfo.processIdentifier),
+                    source.path, target, mount.path, localPackage.path, directory.path
+                ]
+                updater.standardInput = FileHandle.nullDevice
+                updater.standardOutput = logHandle
+                updater.standardError = logHandle
+                try updater.run()
+                guard updater.isRunning else { throw Self.updateError(6, "无法启动独立更新进程") }
+                handedOff = true
+                await MainActor.run {
+                    self.installState = .readyToRestart
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
+                }
+            } catch {
+                await MainActor.run { self.installState = .failed(error: error.localizedDescription) }
+            }
+        }
+    }
+
+    /// Bundle metadata must be present and valid. An empty, missing, symlinked or
+    /// signature-damaged executable is never allowed to replace the installed app.
+    @discardableResult
+    nonisolated static func validateUpdateBundle(at app: URL, verifySignature: Bool = true) throws -> String {
+        let manager = FileManager.default
+        let appValues = try app.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard appValues.isDirectory == true, appValues.isSymbolicLink != true else {
+            throw updateError(2, "DMG 中未找到有效的 iTrans.app")
+        }
+        let info = app.appendingPathComponent("Contents/Info.plist")
+        let infoValues = try info.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard infoValues.isRegularFile == true, infoValues.isSymbolicLink != true,
+              let dictionary = try PropertyListSerialization.propertyList(from: Data(contentsOf: info), options: [], format: nil) as? [String: Any],
+              dictionary["CFBundleIdentifier"] as? String == "com.cduyzh.translator",
+              let executable = dictionary["CFBundleExecutable"] as? String,
+              !executable.isEmpty, executable != ".", executable != "..", !executable.contains("/") else {
+            throw updateError(3, "安装包 Info.plist、应用标识或可执行文件配置无效")
+        }
+        let binary = app.appendingPathComponent("Contents/MacOS").appendingPathComponent(executable)
+        let values = try binary.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true,
+              (values.fileSize ?? 0) > 0, manager.isExecutableFile(atPath: binary.path) else {
+            throw updateError(7, "安装包的可执行文件缺失或损坏")
+        }
+        if verifySignature, try runUpdateCommand("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path]) != 0 {
+            throw updateError(8, "安装包代码签名或完整性校验失败")
+        }
+        return executable
+    }
+
+    nonisolated private static func updateError(_ code: Int, _ message: String) -> NSError {
+        NSError(domain: "iTransUpdater", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    nonisolated fileprivate static func makePrivateUpdateDirectory(prefix: String) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(prefix + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        return directory
+    }
+
+    nonisolated private static func runUpdateCommand(_ executable: String, _ arguments: [String]) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
+    /// Production always uses absolute system tools. Tests can substitute harmless tools
+    /// in a generated script without adding environment-controlled hooks to the shipped updater.
+    struct AtomicUpdaterCommands {
+        var copy = "/bin/cp"
+        var move = "/bin/mv"
+        var open = "/usr/bin/open"
+        var hdiutil = "/usr/bin/hdiutil"
+        var codesign = "/usr/bin/codesign"
+    }
+
+    nonisolated public static func generateAtomicUpdaterScript() -> String {
+        generateAtomicUpdaterScript(commands: AtomicUpdaterCommands())
+    }
+
+    nonisolated static func generateAtomicUpdaterScript(commands: AtomicUpdaterCommands) -> String {
+        func quote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        return """
+        #!/bin/sh
+        # Stage on the destination filesystem; preserve the previous app until launch succeeds.
+        umask 077
+        PATH=/usr/bin:/bin:/usr/sbin:/sbin
+        export PATH
+        COPY=\(quote(commands.copy))
+        MOVE=\(quote(commands.move))
+        OPEN=\(quote(commands.open))
+        HDIUTIL=\(quote(commands.hdiutil))
+        CODESIGN=\(quote(commands.codesign))
+        PID="$1"
+        SRC="$2"
+        DEST="$3"
+        MOUNT="$4"
+        DMG="$5"
+        WORK="$6"
+        TRANSACTION=""
+        BACKUP=""
+
+        # Cleanup is restricted to paths created by this invocation. Never remove an
+        # old backup when rollback failed, or recurse into a still-mounted filesystem.
+        cleanup() {
+            result=$?
+            trap - EXIT HUP INT TERM
+            # Also recover if the helper receives a signal between the two renames.
+            if [ -n "$BACKUP" ] && [ -d "$BACKUP" ] && [ ! -e "$DEST" ]; then
+                "$MOVE" "$BACKUP" "$DEST" || true
+            fi
+            if [ -n "$TRANSACTION" ] && [ -d "$TRANSACTION" ] && [ ! -e "$BACKUP" ]; then
+                /bin/rm -rf "$TRANSACTION"
+            fi
+            if "$HDIUTIL" detach "$MOUNT" -force >/dev/null 2>&1; then
+                /bin/rm -f "$DMG"
+                /bin/rmdir "$MOUNT" 2>/dev/null || true
+                /bin/rm -f "$WORK/updater.log" "$0"
+                /bin/rmdir "$WORK" 2>/dev/null || true
+            fi
+            exit "$result"
+        }
+        # Reject inconsistent arguments before enabling any cleanup or mutation.
+        [ -n "$WORK" ] && [ "$WORK" != / ] && [ "$0" = "$WORK/updater.sh" ] || exit 10
+        [ "$MOUNT" = "$WORK/mount" ] && [ "$DMG" = "$WORK/update.dmg" ] || exit 10
+        [ "$SRC" = "$MOUNT/iTrans.app" ] && [ -d "$SRC" ] && [ ! -L "$SRC" ] || exit 10
+        case "$DEST" in /*.app) ;; *) exit 10 ;; esac
+        trap cleanup EXIT
+        trap 'exit 12' HUP INT TERM
+
+        # Give the application at most 15 seconds to finish. Never kill a reused PID.
+        if [ -n "$PID" ]; then
+            case "$PID" in *[!0-9]*|0|1) exit 11 ;; esac
+            attempts=0
+            while kill -0 "$PID" 2>/dev/null; do
+                [ "$attempts" -lt 75 ] || exit 11
+                attempts=$((attempts + 1))
+                sleep 0.2
+            done
+        fi
+
+        PARENT=$(/usr/bin/dirname "$DEST")
+        [ -d "$PARENT" ] && [ -w "$PARENT" ] || exit 13
+        TRANSACTION=$(/usr/bin/mktemp -d "$PARENT/.itrans-update.XXXXXX") || exit 13
+        STAGE="$TRANSACTION/staged.app"
+        BACKUP="$TRANSACTION/previous.app"
+        "$COPY" -R "$SRC" "$STAGE" || exit 14
+
+        INFO="$STAGE/Contents/Info.plist"
+        [ -f "$INFO" ] && [ ! -L "$INFO" ] || exit 15
+        ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO" 2>/dev/null) || exit 15
+        EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$INFO" 2>/dev/null) || exit 15
+        [ "$ID" = com.cduyzh.translator ] || exit 15
+        case "$EXECUTABLE" in ''|.|..|*/*) exit 15 ;; esac
+        BINARY="$STAGE/Contents/MacOS/$EXECUTABLE"
+        [ -f "$BINARY" ] && [ -s "$BINARY" ] && [ -x "$BINARY" ] && [ ! -L "$BINARY" ] || exit 15
+        "$CODESIGN" --verify --deep --strict "$STAGE" || exit 15
+
+        if [ -e "$DEST" ] || [ -L "$DEST" ]; then
+            [ -d "$DEST" ] && [ ! -L "$DEST" ] || exit 16
+            "$MOVE" "$DEST" "$BACKUP" || exit 16
+        fi
+        if ! "$MOVE" "$STAGE" "$DEST"; then
+            if [ -d "$BACKUP" ] && [ ! -e "$DEST" ]; then
+                "$MOVE" "$BACKUP" "$DEST" || true
+            fi
+            exit 17
+        fi
+        if ! "$OPEN" "$DEST"; then
+            # Return the previous app to its public path if the new one cannot launch.
+            if [ -d "$BACKUP" ]; then
+                if "$MOVE" "$DEST" "$STAGE"; then "$MOVE" "$BACKUP" "$DEST" || true; fi
+            fi
+            exit 18
+        fi
+        if [ -d "$BACKUP" ]; then /bin/rm -rf "$BACKUP"; fi
+        exit 0
+        """
+    }
+
+    /// 发送系统级原生横幅通知
+    private func postSystemUpdateNotification(latest: AppVersion, note: ReleaseNoteItem?) {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "极译 AI 发现新版本 v\(latest.description)"
+            content.body = note?.title ?? "包含重要更新与功能优化，点击查看并一键升级"
+            content.sound = .default
+
+            let req = UNNotificationRequest(
+                identifier: "com.cduyzh.translator.update.\(latest.description)",
+                content: content,
+                trigger: nil
+            )
+            center.add(req, withCompletionHandler: nil)
+        }
     }
 
     /// 启动周期性自动检查及系统唤醒监听 (默认每 6 小时检查一次)
@@ -567,5 +964,50 @@ public final class AppUpdateChecker: ObservableObject {
         Task {
             await checkForUpdates(isManual: false)
         }
+    }
+}
+
+private struct DownloadedUpdate {
+    let fileURL: URL
+    let directoryURL: URL
+}
+
+/// URLSession 下载委托器：只将成功响应移入独立的 0700 临时目录。
+private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate {
+    var onProgress: ((Double, Int64, Int64) -> Void)?
+    var onCompletion: ((Result<DownloadedUpdate, Error>) -> Void)?
+    private var completed = false
+
+    private func finish(_ result: Result<DownloadedUpdate, Error>) {
+        guard !completed else { return }
+        completed = true
+        onCompletion?(result)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        let progress = totalBytesExpectedToWrite > 0 ? max(0.0, min(1.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))) : 0.0
+        onProgress?(progress, totalBytesWritten, totalBytesExpectedToWrite)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        var directory: URL?
+        do {
+            guard let response = downloadTask.response as? HTTPURLResponse, (200...299).contains(response.statusCode) else {
+                throw NSError(domain: "iTransUpdater", code: 9, userInfo: [NSLocalizedDescriptionKey: "更新包下载响应无效"])
+            }
+            let ownedDirectory = try AppUpdateChecker.makePrivateUpdateDirectory(prefix: "itrans-download-")
+            directory = ownedDirectory
+            let file = ownedDirectory.appendingPathComponent("update.dmg")
+            try FileManager.default.moveItem(at: location, to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            finish(.success(DownloadedUpdate(fileURL: file, directoryURL: ownedDirectory)))
+        } catch {
+            if let directory { try? FileManager.default.removeItem(at: directory) }
+            finish(.failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { finish(.failure(error)) }
     }
 }

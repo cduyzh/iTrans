@@ -1,29 +1,29 @@
 {
-  "version": "1.0.0",
-  "build": 1,
-  "release_date": "2026-11-06",
-  "title": "极译 AI (iTrans) 官方正式版发布",
-  "summary": "专为 macOS 打造的原生极速划词翻译与 AI 深度思考工具，深度集成 Google 与 DeepSeek 双引擎，支持网络俚语深度释义与本地自学习记忆库。",
+  "version": "1.1.0",
+  "build": 2,
+  "release_date": "2026-12-06",
+  "title": "本地 Agent 翻译与可选思考程度",
+  "summary": "新增 Magpie 本地网关直连与 Codex CLI 翻译，复用本机模型和凭证；模型、思考程度由用户选择，并完善原生应用内更新流程。",
   "highlights": [
-    "macOS 原生轻量架构，纯 Swift/SwiftUI 开发，内存占用仅约 25MB，启动低于 200ms。",
-    "Google Web RPC 与 DeepSeek 大模型双引擎支持，自带 Key 官方直连，告别月租订阅。",
-    "突破传统机翻瓶颈：支持网络俚语（如 wtf）与缩写语境深度释义，自动解析语气、用法与地道表达。",
-    "全局 Command+C+C 双击即选即译与 Option+Z 快捷键，无缝嵌入 Safari、Xcode 与各类阅读器。",
-    "纯原生 SwiftUI 毛玻璃卡片悬浮状态控制面板，支持开机启动、一键缓存释放与状态自检。"
+    "无需在 iTrans 另填 API Key，可复用本机 Magpie 网关或 Codex CLI 的模型访问配置。",
+    "模型下拉实时读取可用目录，思考程度随模型能力显示；支持的模型可明确选择不思考（None）。",
+    "Magpie HTTP 直连省去 CLI 启动、工具加载和编码 Agent 上下文；本机连接单独绕过代理。",
+    "原生更新面板提供下载进度、取消、失败重试与一键安装重启。"
   ],
   "features": [
-    "Google 与 DeepSeek 双引擎快捷切换（Option+E）",
-    "网络俚语/缩写语境释义模式与反思模型思考过程展开",
-    "全局 Command+C+C 双击与 Option+Z 划词秒翻",
-    "本地自学习个人翻译记忆库与专业术语表",
-    "原生 SwiftUI 二级更多功能抽屉与开机自启动微开关",
-    "本地 Agent Gateway (127.0.0.1:11899) 与 CLI 接口"
+    "新增本地 Agent 翻译引擎，支持 Magpie HTTP 网关直连和 Codex CLI 两种调用方式。",
+    "新增实时模型与思考程度下拉，显示不思考（None）的支持状态并自动保存选择。",
+    "新增原生应用内 DMG 下载、校验、安装重启及更新通知入口。"
   ],
   "improvements": [
-    "优化状态栏悬浮面板层级与交互动效，提供沉浸式 Native 视觉体验",
-    "API Key 与配置以 0600 权限保存在本机受保护目录，本地优先且零云端追踪"
+    "本地翻译继续复用个人要求、术语记忆、行业知识库和历史上下文。",
+    "直连复用本机连接，采用统一超时、响应大小限制与底层请求取消；失败不自动通过另一通道重发。",
+    "主界面、状态栏、命令行和入站 Agent Gateway 支持选择本地 Agent 引擎。"
   ],
-  "bug_fixes": [],
-  "download_url": "https://github.com/cduyzh/iTrans/releases",
+  "bug_fixes": [
+    "保留 None、Max、Ultra 等动态思考档位；模型切换不兼容时明确提示，不将 Low 当作不思考。",
+    "自更新严格校验安装包，并在替换失败时保留或恢复旧应用。"
+  ],
+  "download_url": "https://github.com/cduyzh/iTrans/releases/download/v1.1.0/iTrans-1.1.0.dmg",
   "min_macos_version": "14.0"
 }

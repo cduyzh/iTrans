@@ -5,9 +5,10 @@ Generates 5 pairs (EN + ZH-CN) = 10 HTML static pages + updates sitemap.xml.
 """
 import os
 import re
+from pathlib import Path
 
 BASE_URL = "https://apps.cduyzh.top/iTrans"
-OUTPUT_DIR = "/Users/hobby/gitlab-source/cduyzhTranslator/website"
+OUTPUT_DIR = str(Path(__file__).resolve().parent.parent / "website")
 
 # ── Shared CSS Style ────────────────────────────────────────────────────────
 COMMON_CSS = """

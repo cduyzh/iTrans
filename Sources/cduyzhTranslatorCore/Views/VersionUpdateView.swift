@@ -92,34 +92,9 @@ public struct VersionUpdateView: View {
                 .accessibilityLabel("检查更新")
             }
 
-            // 新版本可用行动呼吁卡片
+            // 新版本可用行动呼吁卡片（支持应用内一键下载、校验、原子替换与自动重启）
             if updateChecker.hasUpdate, let latest = updateChecker.latestVersion {
-                HStack(spacing: 12) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(TransBarInspectorDesign.accent(for: colorScheme))
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("发现新版本 v\(latest.description)")
-                            .font(.system(size: 13, weight: .semibold))
-                        if let note = updateChecker.latestReleaseNote {
-                            Text(note.title)
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-
-                    Spacer()
-
-                    Button("前往下载更新") {
-                        updateChecker.openDownloadPage()
-                    }
-                    .buttonStyle(TransBarInspectorButtonStyle(variant: .primary, size: .small))
-                }
-                .padding(12)
-                .background(TransBarInspectorDesign.accent(for: colorScheme).opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(TransBarInspectorDesign.accent(for: colorScheme).opacity(0.2), lineWidth: 0.75))
+                updateCallToActionCard(latest: latest)
             }
 
             // 错误提示
@@ -153,6 +128,148 @@ public struct VersionUpdateView: View {
         .padding(14)
         .background(TransBarInspectorDesign.surfaceGradient(for: colorScheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.75))
+    }
+
+    // MARK: - 新版本可用与自更新卡片
+    @ViewBuilder
+    private func updateCallToActionCard(latest: AppVersion) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(TransBarInspectorDesign.accent(for: colorScheme))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("发现新版本 v\(latest.description)")
+                        .font(.system(size: 13, weight: .semibold))
+                    if let note = updateChecker.latestReleaseNote {
+                        Text(note.title)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer()
+
+                // 操作按钮区根据安装状态动态渲染
+                switch updateChecker.installState {
+                case .idle:
+                    HStack(spacing: 8) {
+                        if updateChecker.isDmgDownloadAvailable {
+                            Button("一键更新并重启") {
+                                updateChecker.startAutoUpdateAndRestart()
+                            }
+                            .buttonStyle(TransBarInspectorButtonStyle(variant: .primary, size: .small))
+                            .help("自动下载 DMG 镜像并在后台静默校验替换后自动重启应用")
+
+                            Button("手动下载") {
+                                updateChecker.openDownloadPage()
+                            }
+                            .buttonStyle(TransBarInspectorButtonStyle(variant: .ghost, size: .small))
+                        } else {
+                            Button("前往下载更新") {
+                                updateChecker.openDownloadPage()
+                            }
+                            .buttonStyle(TransBarInspectorButtonStyle(variant: .primary, size: .small))
+                        }
+                    }
+
+                case .downloading:
+                    Button("取消") {
+                        updateChecker.cancelDownload()
+                    }
+                    .buttonStyle(TransBarInspectorButtonStyle(variant: .secondary, size: .small))
+
+                case .extracting, .installing, .readyToRestart:
+                    EmptyView()
+
+                case .failed:
+                    HStack(spacing: 8) {
+                        Button("重试更新") {
+                            updateChecker.startAutoUpdateAndRestart()
+                        }
+                        .buttonStyle(TransBarInspectorButtonStyle(variant: .primary, size: .small))
+
+                        Button("手动下载") {
+                            updateChecker.openDownloadPage()
+                        }
+                        .buttonStyle(TransBarInspectorButtonStyle(variant: .ghost, size: .small))
+                    }
+                }
+            }
+
+            // 下载进度与校验状态区
+            switch updateChecker.installState {
+            case .downloading(let progress, let written, let total):
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: progress, total: 1.0)
+                        .progressViewStyle(.linear)
+
+                    HStack {
+                        Text(String(format: "正在下载更新包… %.1f%%", progress * 100))
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if total > 0 {
+                            Text(String(format: "%.1f MB / %.1f MB", Double(written) / 1024 / 1024, Double(total) / 1024 / 1024))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text(String(format: "%.1f MB", Double(written) / 1024 / 1024))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+
+            case .extracting:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在挂载并校验 DMG 镜像...")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.top, 2)
+
+            case .installing:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在生成独立守护脚本，准备原子替换安装...")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.top, 2)
+
+            case .readyToRestart:
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(TransBarInspectorDesign.success(for: colorScheme))
+                    Text("准备就绪，正在退出并拉起新版本...")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(TransBarInspectorDesign.success(for: colorScheme))
+                }
+                .padding(.top, 2)
+
+            case .failed(let err):
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color.red)
+                        .font(.system(size: 12))
+                    Text("自动安装失败: \(err)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.red.opacity(0.9))
+                }
+                .padding(.top, 2)
+
+            case .idle:
+                EmptyView()
+            }
+        }
+        .padding(12)
+        .background(TransBarInspectorDesign.accent(for: colorScheme).opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(TransBarInspectorDesign.accent(for: colorScheme).opacity(0.2), lineWidth: 0.75))
     }
 
     private var statusBadgeView: some View {

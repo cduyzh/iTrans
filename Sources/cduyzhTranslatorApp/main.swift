@@ -27,6 +27,7 @@ func handleCommandLineMode(args: [String]) async {
           cduyzhTranslator                           以状态栏图形界面启动
           cduyzhTranslator --translate "文本"        命令行即时翻译
           cduyzhTranslator --translate "文本" --target ja --engine deepseek
+          cduyzhTranslator --translate "Hello" --engine localAgent
           cduyzhTranslator --models                  列出可用 DeepSeek 模型
           cduyzhTranslator --memory                  查看并导出个人翻译记忆
           cduyzhTranslator --prompt                  导出适合注入 Agent 的提示词上下文
@@ -127,7 +128,7 @@ func handleCommandLineMode(args: [String]) async {
         if let eIndex = args.firstIndex(of: "--engine"), eIndex + 1 < args.count {
             let engineName = args[eIndex + 1]
             guard let parsed = TranslationEngineType(rawValue: engineName) else {
-                fputs("错误：--engine 仅支持 google 或 deepseek\n", stderr)
+                fputs("错误：--engine 仅支持 google、deepseek 或 localAgent\n", stderr)
                 exit(2)
             }
             engineType = parsed

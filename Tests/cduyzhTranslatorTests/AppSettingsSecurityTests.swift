@@ -88,6 +88,80 @@ final class AppSettingsSecurityTests: XCTestCase {
         XCTAssertEqual(reloaded.appearanceMode, .dark)
     }
 
+    func testLocalAgentCLIConfigurationPersistsAcrossSettingsReload() {
+        let defaults = preferences()
+        let settings = AppSettings(defaults: defaults, credentialStore: MemoryKeyStore())
+
+        XCTAssertEqual(settings.localAgentTransport, .cli)
+        XCTAssertTrue(settings.localAgentAutoDetect)
+        XCTAssertEqual(settings.localAgentCLIPath, "")
+        XCTAssertEqual(settings.localAgentWorkingDirectory, "")
+        XCTAssertEqual(settings.localAgentModel, "")
+        XCTAssertEqual(settings.localAgentReasoningEffort, "default")
+        XCTAssertEqual(settings.localAgentTimeoutSeconds, 120)
+
+        settings.localAgentAutoDetect = false
+        settings.localAgentCLIPath = "/opt/magpie/bin/codex"
+        settings.localAgentWorkingDirectory = "/tmp/itrans-agent"
+        settings.localAgentModel = "deepseek-v4.1-flash"
+        settings.localAgentReasoningEffort = "xhigh"
+        settings.localAgentTimeoutSeconds = 300
+        settings.selectedEngine = .localAgent
+
+        let reloaded = AppSettings(defaults: defaults, credentialStore: MemoryKeyStore())
+        XCTAssertFalse(reloaded.localAgentAutoDetect)
+        XCTAssertEqual(reloaded.localAgentCLIPath, "/opt/magpie/bin/codex")
+        XCTAssertEqual(reloaded.localAgentWorkingDirectory, "/tmp/itrans-agent")
+        XCTAssertEqual(reloaded.localAgentModel, "deepseek-v4.1-flash")
+        XCTAssertEqual(reloaded.localAgentReasoningEffort, "xhigh")
+        XCTAssertEqual(reloaded.localAgentTimeoutSeconds, 300)
+        XCTAssertEqual(reloaded.selectedEngine, .localAgent)
+    }
+
+    func testLocalAgentTransportPersistsAcrossSettingsReload() {
+        let defaults = preferences()
+        let settings = AppSettings(defaults: defaults, credentialStore: MemoryKeyStore())
+
+        for transport in LocalAgentTransport.allCases {
+            settings.localAgentTransport = transport
+            let reloaded = AppSettings(defaults: defaults, credentialStore: MemoryKeyStore())
+            XCTAssertEqual(reloaded.localAgentTransport, transport)
+            XCTAssertEqual(defaults.string(forKey: "cduyzh_local_agent_transport"), transport.rawValue)
+        }
+    }
+
+    func testInvalidLocalAgentTransportFallsBackToCLI() {
+        for savedValue in ["", "automatic", "remote", "MAGPIE"] {
+            let defaults = preferences()
+            defaults.set(savedValue, forKey: "cduyzh_local_agent_transport")
+
+            let settings = AppSettings(defaults: defaults, credentialStore: MemoryKeyStore())
+
+            XCTAssertEqual(settings.localAgentTransport, .cli)
+        }
+    }
+
+    func testCatalogReasoningEffortsPersistAcrossSettingsReload() {
+        for effort in ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] {
+            let defaults = preferences()
+            let settings = AppSettings(defaults: defaults, credentialStore: MemoryKeyStore())
+            settings.localAgentReasoningEffort = effort
+
+            let reloaded = AppSettings(defaults: defaults, credentialStore: MemoryKeyStore())
+            XCTAssertEqual(reloaded.localAgentReasoningEffort, effort, "Saved CLI reasoning effort should survive a settings reload")
+        }
+    }
+
+    func testInvalidAgentReasoningEffortsFallBackToDefault() {
+        for effort in ["", "high effort", "high\nmodel=other", "\"max\"", "-high", String(repeating: "x", count: 33)] {
+            let defaults = preferences()
+            defaults.set(effort, forKey: "cduyzh_local_agent_reasoning_effort")
+
+            let settings = AppSettings(defaults: defaults, credentialStore: MemoryKeyStore())
+            XCTAssertEqual(settings.localAgentReasoningEffort, "default", "Malformed CLI reasoning effort should not be restored")
+        }
+    }
+
     func testLegacyKeyMigratesBeforePlaintextPreferenceIsRemoved() {
         let defaults = preferences()
         defaults.set("migration-fixture", forKey: legacyKey)

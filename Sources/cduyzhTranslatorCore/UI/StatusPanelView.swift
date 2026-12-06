@@ -80,6 +80,8 @@ public struct StatusPanelSnapshot: Equatable, Sendable {
             return hasApiKey ? "AI 智能增强" : "待配密钥"
         case .google:
             return "免密直连"
+        case .localAgent:
+            return "本地 Agent"
         }
     }
 
@@ -89,6 +91,8 @@ public struct StatusPanelSnapshot: Equatable, Sendable {
             return hasApiKey ? Color(red: 0.10, green: 0.65, blue: 0.40) : Color.orange
         case .google:
             return Color(red: 0.0, green: 0.72, blue: 0.88)
+        case .localAgent:
+            return Color(red: 0.10, green: 0.65, blue: 0.40)
         }
     }
 
@@ -474,7 +478,7 @@ public struct StatusPanelView: View {
                 moreActionRow(
                     .checkUpdates,
                     title: snapshot.hasUnreadUpdate ? "发现新版本（可更新）" : "检查版本更新…",
-                    detail: "对比 GitHub Releases 正式发行版",
+                    detail: snapshot.hasUnreadUpdate ? "支持一键下载更新并自动重启" : "对比 GitHub Releases 正式发行版",
                     symbol: "arrow.down.circle.fill",
                     color: Color.cyan,
                     badgeText: snapshot.hasUnreadUpdate ? "NEW" : "检查",

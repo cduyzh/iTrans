@@ -66,10 +66,17 @@ public struct MainTranslateView: View {
         .onChange(of: settings.reasoningEffort) { _ in modelConfigurationChanged() }
         .onChange(of: settings.customApiBaseUrl) { _ in modelConfigurationChanged() }
         .onChange(of: settings.deepSeekApiKey) { _ in modelConfigurationChanged() }
+        .onChange(of: settings.localAgentTransport) { _ in modelConfigurationChanged() }
+        .onChange(of: settings.localAgentCLIPath) { _ in modelConfigurationChanged() }
+        .onChange(of: settings.localAgentWorkingDirectory) { _ in modelConfigurationChanged() }
+        .onChange(of: settings.localAgentModel) { _ in modelConfigurationChanged() }
+        .onChange(of: settings.localAgentReasoningEffort) { _ in modelConfigurationChanged() }
         .onChange(of: settings.translationPromptTemplate) { _ in modelConfigurationChanged() }
         .onChange(of: settings.translationInstructions) { _ in modelConfigurationChanged() }
         .onReceive(PersonalTranslationMemoryManager.shared.$items) { _ in
-            if isTranslating && settings.selectedEngine == .deepseek { modelConfigurationChanged() }
+            if isTranslating && (settings.selectedEngine == .deepseek || settings.selectedEngine == .localAgent) {
+                modelConfigurationChanged()
+            }
         }
         .onChange(of: showSettingsSheet) { shown in
             NotificationCenter.default.post(name: NSNotification.Name("SettingsPresentationChanged"), object: shown)
@@ -145,6 +152,7 @@ public struct MainTranslateView: View {
             HStack(spacing: 2) {
                 engineButton("Google", engine: .google)
                 engineButton("DeepSeek", engine: .deepseek)
+                engineButton("本地 Agent", engine: .localAgent)
             }
             .padding(3)
             .background(TransBarInspectorDesign.field(for: colorScheme), in: Capsule())
@@ -501,7 +509,7 @@ public struct MainTranslateView: View {
     }
 
     private func modelConfigurationChanged() {
-        guard settings.selectedEngine == .deepseek else { return }
+        guard settings.selectedEngine == .deepseek || settings.selectedEngine == .localAgent else { return }
         cancelTranslation()
         result = nil
         errorMessage = nil
@@ -555,7 +563,8 @@ public struct MainTranslateView: View {
     }
 
     private func matchedKnowledgeTerms(for result: TranslationResult) -> [DomainGlossaryItem] {
-        guard settings.selectedEngine == .deepseek, settings.knowledgeBaseEnabled else { return [] }
+        guard (settings.selectedEngine == .deepseek || settings.selectedEngine == .localAgent),
+              settings.knowledgeBaseEnabled else { return [] }
         let match = DomainKnowledgeBaseManager.shared.queryContext(
             text: result.sourceText,
             sourceLang: result.detectedSourceLang,

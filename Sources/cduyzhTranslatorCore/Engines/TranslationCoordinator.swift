@@ -62,6 +62,7 @@ public final class TranslationCoordinator: ObservableObject {
                 switch engine {
                 case .google: return try await GoogleTranslatorEngine.shared.translate(request: request)
                 case .deepseek: return try await DeepSeekTranslatorEngine.shared.translate(request: request)
+                case .localAgent: return try await LocalCodexCLITranslatorEngine.shared.translate(request: request)
                 }
             },
             recordSuccess: { request, result in
@@ -129,8 +130,12 @@ public final class TranslationCoordinator: ObservableObject {
         let target = targetLang ?? settings.lastTargetLanguage
         let selected = engine ?? settings.selectedEngine
         var request = TranslationRequest(text: trimmed, sourceLang: source, targetLang: target, engine: selected)
-        if selected == .deepseek {
-            request.deepSeekConfiguration = .current()
+        if selected == .deepseek || selected == .localAgent {
+            if selected == .deepseek {
+                request.deepSeekConfiguration = .current()
+            } else {
+                request.localAgentConfiguration = LocalCodexCLIConfiguration.current()
+            }
             let baseContext = promptContextProvider(request)
             request.promptContext = TranslationPromptContext(
                 sharedPrompt: baseContext.sharedPrompt,

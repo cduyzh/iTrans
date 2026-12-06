@@ -1,10 +1,11 @@
 import AppKit
 import SwiftUI
 import Combine
+import UserNotifications
 
 /// macOS 应用程序代理类，管理状态栏图标、悬浮窗以及全局生命周期
 @MainActor
-public final class AppDelegate: NSObject, NSApplicationDelegate {
+public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     public static var shared: AppDelegate?
 
     private var statusItem: NSStatusItem?
@@ -47,6 +48,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // 7. 启动时开启后台周期性版本更新检测与 Mac 唤醒静默自检
+        UNUserNotificationCenter.current().delegate = self
         Task { @MainActor in
             AppUpdateChecker.shared.startPeriodicCheck()
         }
@@ -473,6 +475,26 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if let keyMonitor = localKeyMonitor {
             NSEvent.removeMonitor(keyMonitor)
         }
+    }
+
+    // MARK: - UNUserNotificationCenterDelegate (点击系统更新横幅直达更新面板)
+    nonisolated public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        Task { @MainActor in
+            AppDelegate.shared?.openUpdateAction()
+        }
+        completionHandler()
+    }
+
+    nonisolated public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound, .badge])
     }
 }
 

@@ -1,6 +1,19 @@
 import Foundation
 import Combine
 
+/// 本地翻译的调用通道；保留 CLI，并可直接复用 Magpie 的本机网关。
+public enum LocalAgentTransport: String, CaseIterable, Sendable {
+    case cli
+    case magpie
+
+    public var displayName: String {
+        switch self {
+        case .cli: return "Codex CLI"
+        case .magpie: return "Magpie 网关直连（推荐）"
+        }
+    }
+}
+
 /// 全局快捷键模式配置
 public enum HotkeyMode: String, CaseIterable, Identifiable, Hashable {
     case commandCC = "commandCC" // 按住 Command 连按两次 C
@@ -75,6 +88,13 @@ public final class AppSettings: ObservableObject {
         static let availableModels = "cduyzh_available_models"
         static let reasoningEffort = "cduyzh_reasoning_effort"
         static let selectedEngine = "cduyzh_selected_engine"
+        static let localAgentTransport = "cduyzh_local_agent_transport"
+        static let localAgentCLIPath = "cduyzh_local_agent_cli_path"
+        static let localAgentWorkingDirectory = "cduyzh_local_agent_working_directory"
+        static let localAgentModel = "cduyzh_local_agent_model"
+        static let localAgentReasoningEffort = "cduyzh_local_agent_reasoning_effort"
+        static let localAgentAutoDetect = "cduyzh_local_agent_auto_detect"
+        static let localAgentTimeoutSeconds = "cduyzh_local_agent_timeout_seconds"
         static let appearanceMode = "cduyzh_appearance_mode"
         static let lastSourceLanguage = "cduyzh_last_source_lang"
         static let lastTargetLanguage = "cduyzh_last_target_lang"
@@ -99,6 +119,7 @@ public final class AppSettings: ObservableObject {
         static let lastAutoCleanupDate = "cduyzh_last_auto_cleanup_date"
         static let autoCheckUpdateEnabled = "cduyzh_auto_check_update_enabled"
         static let lastUpdateCheckDate = "cduyzh_last_update_check_date"
+        static let lastNotifiedUpdateVersion = "cduyzh_last_notified_update_version"
         static let hasNewUpdateAvailable = "cduyzh_has_new_update_available"
         static let latestAvailableVersion = "cduyzh_latest_available_version"
         static let lastApiHealthStatus = "cduyzh_last_api_health_status"
@@ -180,6 +201,41 @@ public final class AppSettings: ObservableObject {
     // 当前默认选中的翻译引擎
     @Published public var selectedEngine: TranslationEngineType {
         didSet { defaults.set(selectedEngine.rawValue, forKey: Keys.selectedEngine) }
+    }
+
+    /// 本地翻译调用通道；未配置时保留原有 Codex CLI 行为。
+    @Published public var localAgentTransport: LocalAgentTransport {
+        didSet { defaults.set(localAgentTransport.rawValue, forKey: Keys.localAgentTransport) }
+    }
+
+    /// 本地 Agent 网关使用的 CLI 可执行文件。留空时由引擎按 PATH 和常见安装目录自动寻找。
+    @Published public var localAgentCLIPath: String {
+        didSet { defaults.set(localAgentCLIPath, forKey: Keys.localAgentCLIPath) }
+    }
+
+    /// CLI 的工作目录；留空时由引擎为每次请求创建独立的临时目录。
+    @Published public var localAgentWorkingDirectory: String {
+        didSet { defaults.set(localAgentWorkingDirectory, forKey: Keys.localAgentWorkingDirectory) }
+    }
+
+    /// 本地通道的模型 ID；CLI 模式留空时沿用 CLI 默认配置，Magpie 直连需要显式选择。
+    @Published public var localAgentModel: String {
+        didSet { defaults.set(localAgentModel, forKey: Keys.localAgentModel) }
+    }
+
+    /// 本地通道的推理强度；default 在 CLI 模式沿用 CLI 配置，在直连模式采用模型默认值。
+    @Published public var localAgentReasoningEffort: String {
+        didSet { defaults.set(localAgentReasoningEffort, forKey: Keys.localAgentReasoningEffort) }
+    }
+
+    /// 是否在 CLI 路径为空时自动扫描 PATH 与常见安装位置。
+    @Published public var localAgentAutoDetect: Bool {
+        didSet { defaults.set(localAgentAutoDetect, forKey: Keys.localAgentAutoDetect) }
+    }
+
+    /// 单次本地翻译请求的超时，避免菜单栏应用长期等待异常进程或网关。
+    @Published public var localAgentTimeoutSeconds: Int {
+        didSet { defaults.set(localAgentTimeoutSeconds, forKey: Keys.localAgentTimeoutSeconds) }
     }
 
     /// 主面板与设置页的外观选择。
@@ -310,6 +366,12 @@ public final class AppSettings: ObservableObject {
     @Published public var latestAvailableVersion: String? {
         didSet { defaults.set(latestAvailableVersion, forKey: Keys.latestAvailableVersion) }
     }
+
+    // 上次通知用户的版本号（防止重复弹出系统横幅通知）
+    public var lastNotifiedUpdateVersion: String? {
+        get { defaults.string(forKey: Keys.lastNotifiedUpdateVersion) }
+        set { defaults.set(newValue, forKey: Keys.lastNotifiedUpdateVersion) }
+    }
     
     private static func normalizedChoice(_ value: Int?, choices: [Int], fallback: Int) -> Int {
         guard let value, choices.contains(value) else { return fallback }
@@ -360,6 +422,16 @@ public final class AppSettings: ObservableObject {
             engine = .deepseek
         }
         self.selectedEngine = engine
+
+        self.localAgentTransport = LocalAgentTransport(rawValue: defaults.string(forKey: Keys.localAgentTransport) ?? "") ?? .cli
+        self.localAgentCLIPath = defaults.string(forKey: Keys.localAgentCLIPath) ?? ""
+        self.localAgentWorkingDirectory = defaults.string(forKey: Keys.localAgentWorkingDirectory) ?? ""
+        self.localAgentModel = defaults.string(forKey: Keys.localAgentModel) ?? ""
+        let savedAgentEffort = defaults.string(forKey: Keys.localAgentReasoningEffort) ?? "default"
+        self.localAgentReasoningEffort = savedAgentEffort.range(of: "^[A-Za-z][A-Za-z0-9_-]{0,31}$", options: .regularExpression) != nil ? savedAgentEffort : "default"
+        self.localAgentAutoDetect = defaults.object(forKey: Keys.localAgentAutoDetect) != nil ? defaults.bool(forKey: Keys.localAgentAutoDetect) : true
+        let savedAgentTimeout = defaults.object(forKey: Keys.localAgentTimeoutSeconds) as? Int
+        self.localAgentTimeoutSeconds = [30, 60, 120, 300].contains(savedAgentTimeout ?? 0) ? (savedAgentTimeout ?? 120) : 120
 
         if let appearanceRaw = defaults.string(forKey: Keys.appearanceMode),
            let appearance = TransBarAppearanceMode(rawValue: appearanceRaw) {

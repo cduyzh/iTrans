@@ -30,7 +30,7 @@ final class StatusPanelTests: XCTestCase {
     }
 
     func testStatusPanelEngineCapsuleTitleAndColors() {
-        XCTAssertEqual(TranslationEngineType.allCases, [.google, .deepseek])
+        XCTAssertEqual(TranslationEngineType.allCases, [.google, .deepseek, .localAgent])
 
         // 1. DeepSeek 有 Key
         var deepSeekWithKey = StatusPanelSnapshot()

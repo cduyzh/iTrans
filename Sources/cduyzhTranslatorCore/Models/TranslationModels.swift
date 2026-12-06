@@ -53,6 +53,7 @@ public struct SupportedLanguages {
 public enum TranslationEngineType: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
     case google = "google"
     case deepseek = "deepseek"
+    case localAgent = "localAgent"
     
     public var id: String { rawValue }
     
@@ -62,6 +63,8 @@ public enum TranslationEngineType: String, CaseIterable, Identifiable, Codable, 
             return "Google Free"
         case .deepseek:
             return "DeepSeek"
+        case .localAgent:
+            return "本地 Agent"
         }
     }
     
@@ -71,6 +74,8 @@ public enum TranslationEngineType: String, CaseIterable, Identifiable, Codable, 
             return "g.circle.fill"
         case .deepseek:
             return "brain.head.profile"
+        case .localAgent:
+            return "terminal"
         }
     }
 }
@@ -131,6 +136,7 @@ public struct TranslationRequest {
     public let targetLang: String
     public let engine: TranslationEngineType
     var deepSeekConfiguration: DeepSeekConfiguration?
+    var localAgentConfiguration: LocalCodexCLIConfiguration?
     public var promptContext: TranslationPromptContext?
     
     public init(text: String, sourceLang: String = "auto", targetLang: String = "zh-CN", engine: TranslationEngineType = .deepseek, promptContext: TranslationPromptContext? = nil) {
@@ -142,7 +148,9 @@ public struct TranslationRequest {
     }
 
     var cacheIdentity: String {
-        (deepSeekConfiguration?.cacheIdentity ?? "") + ":" + (promptContext?.cacheIdentity ?? "")
+        (deepSeekConfiguration?.cacheIdentity ?? "") + ":" +
+        (localAgentConfiguration?.cacheIdentity ?? "") + ":" +
+        (promptContext?.cacheIdentity ?? "")
     }
 }
 

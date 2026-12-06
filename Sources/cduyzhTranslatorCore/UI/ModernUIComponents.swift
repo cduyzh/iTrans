@@ -335,16 +335,18 @@ public struct TransBarOptionMenu<Value: Hashable>: View {
     public let title: String
     @Binding public var selection: Value
     public let options: [(Value, String)]
+    public let disabledValues: Set<Value>
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
     @State private var isPresented = false
 
-    public init(title: String, selection: Binding<Value>, options: [(Value, String)]) {
+    public init(title: String, selection: Binding<Value>, options: [(Value, String)], disabledValues: Set<Value> = []) {
         self.title = title
         self._selection = selection
         self.options = options
+        self.disabledValues = disabledValues
     }
 
     private var selectedLabel: String {
@@ -429,7 +431,9 @@ public struct TransBarOptionMenu<Value: Hashable>: View {
 
     private func optionRow(_ option: (Value, String)) -> some View {
         let isSelected = option.0 == selection
+        let isUnavailable = disabledValues.contains(option.0)
         return Button {
+            guard !isUnavailable else { return }
             selection = option.0
             isPresented = false
         } label: {
@@ -452,9 +456,12 @@ public struct TransBarOptionMenu<Value: Hashable>: View {
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
+        .disabled(isUnavailable)
+        .opacity(isUnavailable ? 0.42 : 1)
+        .help(isUnavailable ? "当前选项不可用" : "选择后立即应用")
         .accessibilityLabel(option.1)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityHint(isSelected ? "当前已选中" : "点击选择此项")
+        .accessibilityHint(isUnavailable ? "当前选项不可用" : (isSelected ? "当前已选中" : "点击选择此项"))
     }
 }
 

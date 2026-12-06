@@ -1,7 +1,7 @@
 import Foundation
 
 /// 单个版本的更新日志条目
-public struct ReleaseNoteItem: Identifiable, Codable, Hashable {
+public struct ReleaseNoteItem: Identifiable, Codable, Hashable, Sendable {
     public var id: String { version }
     
     public let version: String

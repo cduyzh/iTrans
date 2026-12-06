@@ -103,6 +103,9 @@ public final class StatusPanelController: NSObject, NSPopoverDelegate {
             state.engineSummary = state.hasApiKey ? "\(settings.selectedModel) · 已配密钥" : "未配 API Key · 点击配置"
         case .google:
             state.engineSummary = "Google 翻译 · 免密直连"
+        case .localAgent:
+            let model = settings.localAgentModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            state.engineSummary = model.isEmpty ? "本地 Codex CLI · 使用默认模型" : "本地 Codex CLI · \(model)"
         }
 
         // 记忆库与知识库词条数
@@ -158,7 +161,7 @@ public final class StatusPanelController: NSObject, NSPopoverDelegate {
             AppDelegate.shared?.openPanelAction()
 
         case .switchEngine:
-            let engines: [TranslationEngineType] = [.deepseek, .google]
+            let engines: [TranslationEngineType] = [.deepseek, .google, .localAgent]
             if let idx = engines.firstIndex(of: AppSettings.shared.selectedEngine) {
                 let next = engines[(idx + 1) % engines.count]
                 AppSettings.shared.selectedEngine = next

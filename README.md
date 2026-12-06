@@ -46,8 +46,9 @@ When reading technical papers, browsing documentation, or skimming social feeds,
 
 **iTrans (MacTranslate AI)** was engineered from scratch to solve these issues:
 - **Pure Native Mac Architecture**: Built with Swift 5.9 and SwiftUI/AppKit. Cold boot in under `120ms` with a tiny `~25MB` memory footprint.
-- **Dual-Engine Flexibility**: Use **Free Google Translate** for instant, frictionless reading; switch to **DeepSeek V4.1 Flash** with a single click when dealing with complex nuances, slang, or dense domain papers.
+- **Three Translation Routes**: Use **Free Google Translate**, **DeepSeek API**, or the local **Codex CLI / Magpie default configuration**. The local route reuses the model routing already configured on your Mac.
 - **Bring Your Own Key (BYOK)**: Connect your own official DeepSeek API key. Direct HTTPS connection with zero middleman servers. Costs less than a cent per thousand calls.
+- **Local Agent Translation**: No API key needs to be entered in iTrans. Connect directly to the local Magpie HTTP gateway to skip Codex startup, tools and coding context, or keep using `codex exec` and its default configuration.
 - **Local Terminology Memory & Domain Knowledge Base**: Automatically retains custom glossary mappings and confirmed corrections locally. The AI adapts to your personal style over time.
 
 ---
@@ -112,7 +113,7 @@ Effortlessly toggle between Google Translate and DeepSeek V4.1 Flash. Large lang
 
 ### 1. Download & Install
 Grab the latest Universal DMG from [GitHub Releases](https://github.com/cduyzh/iTrans/releases):
-1. Open `iTrans-universal.dmg`.
+1. Open `iTrans-1.1.0.dmg`.
 2. Drag `iTrans.app` into your **Applications** folder.
 3. On first launch, grant **Accessibility** permission when prompted (required for global shortcut text selection).
 
@@ -121,8 +122,22 @@ Grab the latest Universal DMG from [GitHub Releases](https://github.com/cduyzh/i
 2. Navigate to **Model & API**, enter your DeepSeek API key (available from [DeepSeek Platform](https://platform.deepseek.com/)).
 3. Click **Test Connection** to verify official connectivity.
 
-### 3. Start Translating
+### 3. Configure the Local Codex CLI / Magpie Route
+1. Open **Settings → Model & API → Local Agent Gateway** and choose the transport. **Direct Magpie gateway** is recommended for translation: keep Magpie running and iTrans reads its local port setting (default `127.0.0.1:3425`). Existing users keep the Codex CLI transport until they switch.
+2. Click **Rescan** to discover the selected transport's current models, then choose one from the dropdown. Direct mode requires an explicit model; CLI mode also offers **CLI default configuration** and executable auto-detection or a custom path.
+3. Choose your own **Reasoning level**. **No thinking (None)** explicitly requests disabled reasoning; other levels follow the selected model's advertised capabilities and choices are saved automatically. Models supporting `none` are labeled in the model menu; otherwise None is visible but disabled. **Low still includes reasoning.** Switching to a model that does not support the previous level resets it to default with an explicit notice. Direct mode's **Model default** omits the parameter; **Follow CLI default** inherits your CLI settings. Neither default option means reasoning is disabled.
+4. Click **Test direct connection** or **Test CLI** for a real short translation and measured latency. Transport, model and explicit reasoning choices persist across restarts.
+
+Neither local transport requires entering an API key in iTrans. Direct mode sends one standard translation request to a verified loopback Magpie service and bypasses proxies for that local connection only. It does not alter system proxy settings or Magpie's upstream network route. Upstream queuing, routing and reasoning can still add latency, so official DeepSeek API response times are not guaranteed. Failed requests are never automatically resubmitted through CLI. Translation text is sent to the selected model.
+
+### 4. Start Translating
 Highlight foreign text in any application, double-tap `⌘C` or press `⌥Z`, and enjoy seamless, context-aware AI translation right at your fingertips.
+
+---
+
+## Upgrade FAQ
+
+If global shortcuts stop responding after replacing the app, fully quit iTrans. Open **System Settings → Privacy & Security → Accessibility**, select the old iTrans entry, and click **−** to remove it. Relaunch `/Applications/iTrans.app` and grant access again. An enabled switch for an older ad-hoc-signed build may not authorize the new binary.
 
 ---
 
